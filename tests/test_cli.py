@@ -524,24 +524,33 @@ def test_the_first_part_brings_the_launcher(tmp_path, monkeypatch):
     """Project birth is the only moment it appears on its own; deleting it sticks."""
     monkeypatch.chdir(tmp_path)
     cli.main(["new", "one"])
-    launcher = tmp_path / "viewer.command"
+    launcher = tmp_path / cli.LAUNCHER
     assert launcher.exists()
     launcher.unlink()
     cli.main(["new", "two"])
     assert not launcher.exists()
 
 
-def test_launcher_is_an_executable_that_runs_dev(tmp_path, monkeypatch):
-    """Double-clickable from Finder: executable, login shell, lands on `nurb dev --open`."""
+@pytest.mark.parametrize(
+    "platform, name, shebang",
+    [("darwin", "viewer.command", "#!/bin/zsh -l\n"), ("linux", "viewer.sh", "#!/bin/sh\n")],
+)
+def test_every_desktops_launcher_runs_dev_through_a_login_shell(platform, name, shebang):
+    """Both forms are asserted from either host, since CI only runs one of them."""
+    written, script, _ = cli._launcher(platform)
+    assert written == name
+    assert script.startswith(shebang)
+    assert "nurb dev --open" in script
+
+
+def test_launcher_is_an_executable_this_machine_can_double_click(tmp_path, monkeypatch):
     import os
 
     (tmp_path / "parts").mkdir()
     monkeypatch.chdir(tmp_path)
     cli.main(["launcher"])
-    file = tmp_path / "viewer.command"
-    text = file.read_text()
-    assert text.startswith("#!/bin/zsh -l\n")
-    assert "nurb dev --open" in text
+    file = tmp_path / cli.LAUNCHER
+    assert file.read_text() == cli.LAUNCHER_SCRIPT
     assert os.access(file, os.X_OK)
 
 

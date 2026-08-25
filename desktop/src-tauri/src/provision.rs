@@ -31,17 +31,36 @@ const NATIVE_CLI_HEALTH_TIMEOUT: Duration = Duration::from_secs(30);
 const NPM_CI_ARGS: &[&str] = &["ci", "--include=optional", "--no-fund", "--no-audit"];
 static PROBE_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Published SHASUMS256 entries for the pinned Node tarballs.
-const NODE_SHA256: &[(&str, &str)] = &[
-    (
-        "aarch64",
-        "3f1cf157479c1480352083105e13faf9d008ede98e7e157746b6df940d197b94",
-    ),
-    (
-        "x86_64",
-        "d35e95230f46f6f0751df497c56622c6735e05d5e1fb1630996a005b9d328fe4",
-    ),
-];
+/// The pinned Node build for this machine: the names nodejs.org gives the
+/// tarball, and its published SHASUMS256 entry. A platform with no pinned
+/// build fails here rather than downloading something unverifiable.
+fn node_build() -> Result<(&'static str, &'static str, &'static str), String> {
+    Ok(
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => (
+                "darwin",
+                "arm64",
+                "3f1cf157479c1480352083105e13faf9d008ede98e7e157746b6df940d197b94",
+            ),
+            ("macos", "x86_64") => (
+                "darwin",
+                "x64",
+                "d35e95230f46f6f0751df497c56622c6735e05d5e1fb1630996a005b9d328fe4",
+            ),
+            ("linux", "aarch64") => (
+                "linux",
+                "arm64",
+                "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc",
+            ),
+            ("linux", "x86_64") => (
+                "linux",
+                "x64",
+                "14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647",
+            ),
+            (os, arch) => return Err(format!("no pinned Node build for {os}-{arch}")),
+        },
+    )
+}
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -370,7 +389,7 @@ pub struct AboutInfo {
     pub app_version: String,
     pub nurb_version: String,
     pub occt_version: Option<String>,
-    pub os_version: String,
+    pub os: String,
     pub arch: String,
 }
 
@@ -391,7 +410,22 @@ pub fn about_info(app: tauri::AppHandle) -> Result<AboutInfo, String> {
     let occt_version = std::fs::read_to_string(dir.join("requirements.lock"))
         .ok()
         .and_then(|lock| occt_version(&lock));
-    let os_version = std::process::Command::new("sw_vers")
+    Ok(AboutInfo {
+        app_version,
+        nurb_version,
+        occt_version,
+        os: os_description(),
+        arch: std::env::consts::ARCH.into(),
+    })
+}
+
+/// What to call this machine in the about box and the debug info a bug
+/// report carries: the product and its version on macOS, the distribution's
+/// own name and the kernel it runs on Linux, where "Linux 7.1" alone would
+/// not tell a bug report which system it came from.
+#[cfg(target_os = "macos")]
+fn os_description() -> String {
+    let version = std::process::Command::new("sw_vers")
         .arg("-productVersion")
         .output()
         .ok()
@@ -399,13 +433,24 @@ pub fn about_info(app: tauri::AppHandle) -> Result<AboutInfo, String> {
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|v| v.trim().to_string())
         .unwrap_or_else(|| "unknown".into());
-    Ok(AboutInfo {
-        app_version,
-        nurb_version,
-        occt_version,
-        os_version,
-        arch: std::env::consts::ARCH.into(),
-    })
+    format!("macOS {version}")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_description() -> String {
+    let name = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|release| {
+            release.lines().find_map(|line| {
+                line.strip_prefix("PRETTY_NAME=")
+                    .map(|value| value.trim_matches('"').to_string())
+            })
+        })
+        .unwrap_or_else(|| "Linux".into());
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|v| v.trim().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+    format!("{name} {kernel}")
 }
 
 #[tauri::command]
@@ -534,12 +579,8 @@ fn provision_chat(
     channel: &Channel<ProvisionEvent>,
 ) -> Result<(), String> {
     stage(channel, "chat");
-    let (arch, sha) = NODE_SHA256
-        .iter()
-        .find(|(arch, _)| *arch == std::env::consts::ARCH)
-        .ok_or_else(|| format!("unsupported architecture: {}", std::env::consts::ARCH))?;
-    let arch = if *arch == "aarch64" { "arm64" } else { "x64" };
-    let tarball_name = format!("node-{NODE_VERSION}-darwin-{arch}.tar.xz");
+    let (os, arch, sha) = node_build()?;
+    let tarball_name = format!("node-{NODE_VERSION}-{os}-{arch}.tar.xz");
     let tarball = paths.data().join(&tarball_name);
     let mut download = Command::new("/usr/bin/curl");
     download
@@ -551,7 +592,7 @@ fn provision_chat(
     run_step(provisioner, channel, download, "the chat runtime download")?;
     let bytes =
         std::fs::read(&tarball).map_err(|e| format!("could not read {tarball_name}: {e}"))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != *sha {
+    if format!("{:x}", Sha256::digest(&bytes)) != sha {
         let _ = std::fs::remove_file(&tarball);
         return Err("the chat runtime download did not match its checksum".into());
     }
@@ -588,7 +629,7 @@ fn provision_chat(
     install
         .arg(paths.npm_cli())
         // A user's npm config may omit optional dependencies, but both agent
-        // SDKs ship their macOS binaries as platform-specific optionals.
+        // SDKs ship their native binaries as platform-specific optionals.
         .args(NPM_CI_ARGS)
         .arg("--cache")
         .arg(paths.adapters().join("npm-cache"))

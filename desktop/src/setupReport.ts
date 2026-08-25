@@ -1,3 +1,25 @@
+export type AboutInfo = {
+  appVersion: string;
+  nurbVersion: string;
+  occtVersion: string | null;
+  /// The OS and its version as one phrase: "macOS 15.2", "Omarchy 7.1.8-arch1-3".
+  os: string;
+  arch: string;
+};
+
+/// What a bug report needs to place a version: the same block in the about
+/// box's "copy debug info" and in a failed setup's report link.
+export function debugInfo(about: AboutInfo): string {
+  return [
+    `app ${about.appVersion}`,
+    `CAD engine ${about.nurbVersion}`,
+    about.occtVersion ? `OCCT ${about.occtVersion}` : null,
+    `${about.os} (${about.arch})`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 const REPORT_URL = "https://github.com/Shpigford/nurb/issues/new";
 const TRUNCATED = "\n\n[error truncated]";
 

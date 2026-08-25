@@ -1346,7 +1346,26 @@ class Server:
         global_config = checks.global_file().resolve()
 
         class Handler(FileSystemEventHandler):
-            def on_any_event(self, event):
+            # Writes only, named one by one rather than filtered out of
+            # on_any_event. Linux inotify also reports reads (opened,
+            # closed_no_write) and a rebuild reads the part it is building, so
+            # a handler that took every event would be its own trigger: build,
+            # read, build, forever. macOS never showed it, because FSEvents
+            # reports writes only, and a denylist would need extending every
+            # time watchdog grows another event.
+            def on_created(self, event):
+                self.changed(event)
+
+            def on_modified(self, event):
+                self.changed(event)
+
+            def on_moved(self, event):
+                self.changed(event)
+
+            def on_deleted(self, event):
+                self.changed(event)
+
+            def changed(self, event):
                 if event.is_directory:
                     return
                 path = pathlib.Path(

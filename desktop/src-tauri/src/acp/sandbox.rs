@@ -1,30 +1,52 @@
-//! The OS sandbox every agent adapter runs under. Enforcement used to live
-//! in policy.rs as a shell-command parser deciding which permission requests
-//! to auto-allow, and it lost by construction: bash's lexer is the spec, any
-//! approximation misses shapes, and every miss was a dialog. Now the adapter
-//! process (and so every command the agent runs) is spawned under a Seatbelt
-//! profile: read anything, network allowed, write only where the app says.
-//! Dialogs are gone because the kernel is the guard; a forbidden write fails
-//! in the agent's own transcript instead of interrupting the user.
+//! The OS sandbox every agent adapter runs under, where the OS has one.
+//! Enforcement used to live in policy.rs as a shell-command parser deciding
+//! which permission requests to auto-allow, and it lost by construction:
+//! bash's lexer is the spec, any approximation misses shapes, and every miss
+//! was a dialog. On macOS the adapter process (and so every command the agent
+//! runs) is spawned under a Seatbelt profile instead: read anything, network
+//! allowed, write only where the app says. Dialogs are gone there because the
+//! kernel is the guard; a forbidden write fails in the agent's own transcript
+//! instead of interrupting the user.
 //!
 //! No entry in the profile is user-managed. Every writable root is computed
 //! at spawn time from facts the app already owns: the project the user
 //! opened, the app's own data directory (or the dev checkout), the per-user
-//! temp and cache trees macOS assigns, and the state directories of the
+//! temp and cache trees the OS assigns, and the state directories of the
 //! agents the app ships. If a future change wants a user-typed path or a
 //! setting here, it is the wrong change.
+//!
+//! Linux has no equivalent yet. bubblewrap is the obvious candidate, but its
+//! guard is the mount table, and a mount cannot express the prefix rule the
+//! Seatbelt profile leans on (`~/.claude*` covers the state directory, the
+//! config file beside it, and the temp files an atomic save renames through).
+//! Rather than ship a boundary that quietly breaks an agent's own state, the
+//! Linux build runs adapters unwrapped and says so through `enforced()`:
+//! with no kernel guard, permission requests go back to the user, which is
+//! how every other ACP client on Linux behaves.
 
 use std::path::{Path, PathBuf};
 
+/// Whether the OS actually enforces the write boundary for adapter
+/// processes. False means no kernel guard, so the caller must ask the user
+/// about permission requests rather than answering them on their behalf.
+pub(super) fn enforced() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// Wrap an adapter invocation in `sandbox-exec`. sandbox-exec applies the
 /// profile and execs the target in place, so the child pid, process group,
-/// and kill semantics the caller relies on are unchanged.
+/// and kill semantics the caller relies on are unchanged. Where nothing
+/// enforces a boundary this is the identity, and `enforced()` is what tells
+/// the caller.
 pub(super) fn wrap(
     program: String,
     args: Vec<String>,
     project: &Path,
     engine_root: &Path,
 ) -> (String, Vec<String>) {
+    if !enforced() {
+        return (program, args);
+    }
     let mut wrapped = vec!["-p".into(), profile(project, engine_root), program];
     wrapped.extend(args);
     ("/usr/bin/sandbox-exec".into(), wrapped)
@@ -129,7 +151,7 @@ fn regex_escaped(path: &str) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::process::Command;

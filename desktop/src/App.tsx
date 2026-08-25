@@ -24,6 +24,8 @@ import Logo from "./Logo";
 import type { Column } from "./layout";
 import { partMessage, type PartConfigurationRequest } from "./partMessages";
 import { createPartRecovery } from "./partRecovery";
+import { overlaidTitlebar } from "./platform";
+import type { AboutInfo } from "./setupReport";
 import Setup from "./Setup";
 import Settings from "./Settings";
 import "./App.css";
@@ -69,14 +71,6 @@ type AgentStatus = {
   detail: string | null;
   note: string;
   install: string | null;
-};
-
-type AboutInfo = {
-  appVersion: string;
-  nurbVersion: string;
-  occtVersion: string | null;
-  osVersion: string;
-  arch: string;
 };
 
 // What a project's session list says to resume, per part: the newest recorded
@@ -365,12 +359,12 @@ function App() {
     };
   }, [findUpdate, installUpdate]);
 
-  // Two things the embedded viewer cannot do for itself. It forwards mousedowns
-  // from its own top strip (the titlebar area lives inside the iframe, out of
-  // data-tauri-drag-region's reach) and the shell starts the native window drag.
-  // And its STL/STEP buttons write into the project's build folder, then hand
-  // over the path: a webview ignores an <a download>, so the file is revealed in
-  // Finder instead of downloaded.
+  // Two things the embedded viewer cannot do for itself. Where the window hides
+  // its titlebar, the viewer forwards mousedowns from its own top strip (that
+  // area lives inside the iframe, out of data-tauri-drag-region's reach) and the
+  // shell starts the native window drag. And its STL/STEP buttons write into the
+  // project's build folder, then hand over the path: a webview ignores an
+  // <a download>, so the file is revealed in the file manager instead.
   const focusProjectChat = useCallback((seed?: string) => {
     // The column itself mounts via the focus effect below, once the project's
     // session list has arrived.
@@ -984,7 +978,7 @@ function App() {
       style={{ gridTemplateColumns: `${railW}px ${chatW}px minmax(0, 1fr)` }}
     >
       <aside className="rail">
-        <div className="rail-title" data-tauri-drag-region />
+        {overlaidTitlebar && <div className="rail-title" data-tauri-drag-region />}
         <div className="rail-heading">
           <span>projects</span>
           <button className="rail-button" title="new project" onClick={() => setNaming(true)}>
@@ -1308,14 +1302,7 @@ function App() {
         />
       ) : null}
       {showAbout && about && (
-        <About
-          appVersion={about.appVersion}
-          nurbVersion={about.nurbVersion}
-          occtVersion={about.occtVersion}
-          osVersion={about.osVersion}
-          arch={about.arch}
-          onClose={() => setShowAbout(false)}
-        />
+        <About about={about} onClose={() => setShowAbout(false)} />
       )}
       {showAgentsHelp && (
         <AgentsHelp

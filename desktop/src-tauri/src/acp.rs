@@ -1226,8 +1226,9 @@ async fn run_chat(
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, cx| {
                 // The app answers yes for the user; the OS sandbox the
-                // adapter runs under is the guard (see sandbox.rs). Only a
-                // request offering no allow-once option reaches a dialog.
+                // adapter runs under is the guard (see sandbox.rs). A request
+                // offering no allow-once option, or a platform with no
+                // sandbox, reaches a dialog instead.
                 if let Some(option) = policy::auto_allow(&request) {
                     let _ = writeln!(
                         std::io::stderr(),

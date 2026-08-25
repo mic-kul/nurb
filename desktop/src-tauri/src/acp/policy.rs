@@ -1,11 +1,13 @@
-//! Every permission request is answered yes on the user's behalf. The guard
-//! is not here: the adapter process runs under the OS sandbox (sandbox.rs),
-//! which lets the agent read anything and write only inside the project and
-//! the app's own directories. A dialog would ask the user to approve what
-//! the kernel already enforces, and a dialog per step teaches the user to
-//! click allow without reading. This module's parser-based predecessor
-//! proved the alternative: approximating bash's lexer misses shapes forever,
-//! and every miss was a dialog.
+//! Every permission request is answered yes on the user's behalf, wherever a
+//! kernel stands in for the user. The guard is not here: the adapter process
+//! runs under the OS sandbox (sandbox.rs), which lets the agent read anything
+//! and write only inside the project and the app's own directories. A dialog
+//! would ask the user to approve what the kernel already enforces, and a
+//! dialog per step teaches the user to click allow without reading. This
+//! module's parser-based predecessor proved the alternative: approximating
+//! bash's lexer misses shapes forever, and every miss was a dialog. Where the
+//! OS enforces nothing, there is nobody to answer for, so every request goes
+//! back to the user.
 //!
 //! The answer is always the adapter's own allow-once option, so nothing is
 //! remembered on the agent side. A request offering no allow-once option
@@ -18,6 +20,9 @@ use agent_client_protocol::schema::v1::{
 };
 
 pub(super) fn auto_allow(request: &RequestPermissionRequest) -> Option<PermissionOptionId> {
+    if !super::sandbox::enforced() {
+        return None;
+    }
     request
         .options
         .iter()
@@ -68,6 +73,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg_attr(not(target_os = "macos"), ignore = "no OS sandbox, so nothing is auto-allowed")]
     #[test]
     fn every_request_is_allowed_because_the_sandbox_is_the_guard() {
         // Shapes the old parser dialogued on, plus ones it never allowed:

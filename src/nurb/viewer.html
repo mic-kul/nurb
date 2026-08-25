@@ -473,7 +473,7 @@
      Same z as #tools/#checks but earlier in the DOM, so the buttons stay
      clickable where they overlap. */
   #dragstrip { display: none; }
-  body.embed #dragstrip { display: block; position: absolute; top: 0; left: 0; right: 0;
+  body.embed.overlaid #dragstrip { display: block; position: absolute; top: 0; left: 0; right: 0;
                           height: 44px; z-index: 1; }
   body.embed #emptycmd { display: none; }
   /* Nothing to reframe or cut through yet, and this is the first screen a new project
@@ -616,6 +616,10 @@ let current = null, mesh = null, lastSize = null, framed = null;
 const q = new URLSearchParams(location.search);
 let want = q.get('part');
 const view = q.get('view'), bare = q.has('bare'), embed = q.has('embed');
+// Which desktop this page is being looked at on: the shell overlays its
+// titlebar on this pane only on macOS, and "show it in Finder" is only true
+// there, whether the page is in the app or in a browser.
+const mac = /Mac OS X|Macintosh/.test(navigator.userAgent);
 let wantVariant = q.get('variant');   // consumed by the first sync, then the URL just mirrors
 let wantConfiguration = wantVariant !== null;
 const VIEWS = {
@@ -628,17 +632,23 @@ if (embed) {
   // The desktop shell owns the window; it listens for this and starts the
   // native drag. The strip over the canvas and the parameters heading are the
   // pane's only safe grab areas (everything else orbits, slides, or clicks).
-  const forward = e => { if (e.button === 0) window.parent.postMessage('nurb:drag', '*'); };
-  document.getElementById('dragstrip').addEventListener('mousedown', forward);
-  document.getElementById('params').addEventListener('mousedown', e => {
-    if (e.target.closest('h2') && !e.target.closest('a')) forward(e);
-  });
+  // Only where the shell hides the titlebar and overlays it on this pane:
+  // elsewhere the window has a titlebar of its own, and a strip that grabbed
+  // mousedowns to do nothing would be a dead band across the top of the view.
+  if (mac) {
+    document.body.classList.add('overlaid');
+    const forward = e => { if (e.button === 0) window.parent.postMessage('nurb:drag', '*'); };
+    document.getElementById('dragstrip').addEventListener('mousedown', forward);
+    document.getElementById('params').addEventListener('mousedown', e => {
+      if (e.target.closest('h2') && !e.target.closest('a')) forward(e);
+    });
+  }
   // A webview has no downloads folder and no download UI, so the button saves into
   // the project instead. Said before the click, because "download" would promise a
   // file the shell never produces.
   const article = { '3mf': 'a 3MF', stl: 'an STL', step: 'a STEP' };
   for (const b of document.querySelectorAll('#download [data-fmt]'))
-    b.title = `save ${article[b.dataset.fmt]} into the project's build folder and show it in Finder`;
+    b.title = `save ${article[b.dataset.fmt]} into the project's build folder and show it in ${mac ? 'Finder' : 'the file manager'}`;
   // The shell's rail switches parts by message, never by renavigating this frame:
   // WKWebView suspends requestAnimationFrame in an iframe that was navigated in
   // place, which freezes the picture while the rest of the page stays live. A

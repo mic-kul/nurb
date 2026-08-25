@@ -468,6 +468,11 @@ fn test_hook(app: AppHandle) {
 /// outside world, alongside the same pair in the about box. "Check for Updates…"
 /// sits under About where every Mac app keeps it; the webview owns the update
 /// state, so the click is forwarded there as an event.
+///
+/// macOS only. A Linux menu is not a menu bar the OS owns, it is a strip drawn
+/// inside the window, which this window has no room for; the about box carries
+/// the same links and the update check there instead.
+#[cfg(target_os = "macos")]
 fn install_menu(app: &AppHandle) -> tauri::Result<()> {
     use tauri::menu::{Menu, MenuItem, HELP_SUBMENU_ID};
     let menu = Menu::default(app)?;
@@ -528,6 +533,7 @@ pub fn run() {
             app.manage(Registry::load(&dir));
             app.manage(sessions::SessionStore::load(&dir));
             app.manage(prefs::PrefStore::load(&dir));
+            #[cfg(target_os = "macos")]
             install_menu(app.handle())?;
             #[cfg(debug_assertions)]
             test_hook(app.handle().clone());

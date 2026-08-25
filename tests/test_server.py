@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import trimesh
+from watchdog.events import FileClosedNoWriteEvent, FileModifiedEvent, FileOpenedEvent
 
 from nurb.builder import BRIDGE_TINT
 from nurb.server import Server
@@ -21,6 +22,34 @@ PART = """from nurb import *
 def thing(width=40.0, depth=30.0, height=5.0):
     return Box(width, depth, height)
 """
+
+
+class FakeObserver:
+    """Records what `Server.watch` scheduled instead of touching the filesystem."""
+
+    def __init__(self):
+        self.scheduled = []
+
+    def schedule(self, handler, path, recursive):
+        self.scheduled.append((handler, path, recursive))
+
+    def start(self):
+        pass
+
+
+def watcher(server, monkeypatch, directory):
+    """The handler watching `directory`, with the queue drained by hand."""
+    from nurb import server as server_mod
+
+    server.queue = asyncio.Queue()
+    server.loop = SimpleNamespace(call_soon_threadsafe=lambda fn, arg: fn(arg))
+    monkeypatch.setattr(server_mod, "Observer", FakeObserver)
+    server.watch()
+    return next(
+        handler
+        for handler, path, _ in server.observer.scheduled
+        if pathlib.Path(path) == directory
+    )
 
 
 def project(tmp_path):
@@ -428,46 +457,33 @@ def test_rebuild_broadcast_carries_a_changed_printer_bed(tmp_path):
 def test_global_config_change_queues_every_part(tmp_path, monkeypatch):
     """The global printer file lives outside both directories normally watched."""
     from nurb import checks
-    from nurb import server as server_mod
 
     config = checks.global_file()
     config.parent.mkdir(parents=True)
     config.write_text('profile = "bambu_a1_mini"\n')
     server = project(tmp_path)
-    server.queue = asyncio.Queue()
-    server.loop = SimpleNamespace(call_soon_threadsafe=lambda fn, arg: fn(arg))
+    watched = watcher(server, monkeypatch, config.parent)
 
-    class FakeObserver:
-        def __init__(self):
-            self.scheduled = []
-
-        def schedule(self, handler, path, recursive):
-            self.scheduled.append((handler, path, recursive))
-
-        def start(self):
-            pass
-
-    monkeypatch.setattr(server_mod, "Observer", FakeObserver)
-    server.watch()
-    watched = next(
-        handler
-        for handler, path, _ in server.observer.scheduled
-        if pathlib.Path(path) == config.parent
-    )
-    watched.on_any_event(
-        SimpleNamespace(
-            is_directory=False,
-            src_path=str(config.parent / "unrelated.py"),
-            dest_path="",
-        )
-    )
+    watched.dispatch(FileModifiedEvent(str(config.parent / "unrelated.py")))
     assert server.queue.empty()
 
-    watched.on_any_event(
-        SimpleNamespace(is_directory=False, src_path=str(config), dest_path="")
-    )
+    watched.dispatch(FileModifiedEvent(str(config)))
 
     assert server.queue.get_nowait() == str(tmp_path / "parts" / "thing.py")
+
+
+def test_a_read_does_not_queue_a_rebuild(tmp_path, monkeypatch):
+    """Linux reports reads as events, and a rebuild reads the part it builds."""
+    server = project(tmp_path)
+    part = tmp_path / "parts" / "thing.py"
+    watched = watcher(server, monkeypatch, part.parent)
+
+    watched.dispatch(FileOpenedEvent(str(part)))
+    watched.dispatch(FileClosedNoWriteEvent(str(part)))
+    assert server.queue.empty(), "a read rebuilt the part it was reading"
+
+    watched.dispatch(FileModifiedEvent(str(part)))
+    assert server.queue.get_nowait() == str(part)
 
 
 def test_upgrade_declines_outside_a_uv_tool_install(tmp_path):
@@ -1348,8 +1364,6 @@ def test_a_slider_move_that_lands_on_the_same_shape_is_not_flagged(tmp_path):
 def test_a_shared_input_edit_that_leaves_geometry_alone_is_flagged(
     tmp_path, monkeypatch, shared_name, shared_before, shared_after, part_body
 ):
-    from nurb import server as server_mod
-
     parts = tmp_path / "parts"
     parts.mkdir()
     part = parts / "thing.py"
@@ -1358,31 +1372,10 @@ def test_a_shared_input_edit_that_leaves_geometry_alone_is_flagged(
     shared.write_text(shared_before)
     server = Server(tmp_path)
     server.rebuild(part)
-    server.queue = asyncio.Queue()
-    server.loop = SimpleNamespace(call_soon_threadsafe=lambda fn, arg: fn(arg))
-
-    class FakeObserver:
-        def __init__(self):
-            self.scheduled = []
-
-        def schedule(self, handler, path, recursive):
-            self.scheduled.append((handler, path, recursive))
-
-        def start(self):
-            pass
-
-    monkeypatch.setattr(server_mod, "Observer", FakeObserver)
-    server.watch()
-    watched = next(
-        handler
-        for handler, path, _ in server.observer.scheduled
-        if pathlib.Path(path) == tmp_path
-    )
+    watched = watcher(server, monkeypatch, tmp_path)
 
     shared.write_text(shared_after)
-    watched.on_any_event(
-        SimpleNamespace(is_directory=False, src_path=str(shared), dest_path="")
-    )
+    watched.dispatch(FileModifiedEvent(str(shared)))
 
     queued = server.queue.get_nowait()
     assert queued == str(part)

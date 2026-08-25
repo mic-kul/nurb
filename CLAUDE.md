@@ -81,7 +81,7 @@ nurb verify [part]   the doctrine's verification list, --report bundles it with 
 nurb render [part]   write build/renders/<part>.png, --section cuts it open, needs the render extra
 nurb export [part]   write 3MF with tuned print settings into build/, --formats for STL, STEP or GLB
 nurb extract         find duplication across sibling parts
-nurb launcher        write viewer.command, a double-clickable `nurb dev`
+nurb launcher        write the double-clickable `nurb dev` launcher
 ```
 
 `uv run pytest` runs the suite, which includes the parts in `examples/`.
@@ -146,6 +146,8 @@ The recurring failure mode in this repo: a change lands in the Python engine or 
 The shell duplicates viewer state on purpose, and that duplication is where changes go silently missing. Its rail draws its own part and variant rows from `list_parts` polling, not from the viewer's sidebar; selection flows through `nurb:part` postMessages; viewer state the shell must react to travels over `nurb:*` messages (`nurb:saved`, `nurb:shared`, `nurb:variant`). So check each seam: new server fields the rail should reflect need `list_parts` plumbing, new viewer state the rail mirrors needs a message, and anything that lives in the sidebar or footer is invisible in the app, because `?embed` hides both. Labels too: embed mode speaks to hobbyists, so a button that names a `.py` or `.md` file in the browser needs an embed variant that does not.
 
 The check is cheap: grep `desktop/src` for the concept you touched, and run `./node_modules/.bin/tsc --noEmit` plus `npm test` in `desktop/` whenever it changed.
+
+The app builds and runs on Linux as well as macOS, from the same source. Three things are platform-split and a change touching any of them owes both sides a thought: the agent sandbox, the window chrome, and the bundles. `desktop/README.md` says what differs and why.
 
 ### Command names stay boring
 

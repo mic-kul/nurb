@@ -38,6 +38,8 @@ curl -fsSL https://nurb.dev/install.sh | sh
 
 One line, installs everything: uv if you don't have it, nurb, and the agent skill. Prefer your own package manager? `uv tool install nurb` (or `pip install nurb`) does the first half, and `npx skills add shpigford/nurb --skill nurb` teaches whatever AI harnesses you have. Later, `nurb update` upgrades nurb and the installed skill together.
 
+On Linux the command line above is the same one line, and the app runs too, built from this repo: `cd desktop && npm install && npm run tauri build` puts an AppImage and a .deb in `desktop/src-tauri/target/release/bundle/`. There is no prebuilt Linux download yet; see [desktop/README.md](desktop/README.md) for what differs from the Mac build.
+
 ## Which model should you use?
 
 nurb works with whatever AI subscription you already pay for, and they are not equally good at designing parts. We run the popular models through the same real part-design jobs and grade the actual geometry by machine, so you can pick based on what you subscribe to and what you are willing to spend: [nurb.dev/benchmarks](https://nurb.dev/benchmarks.html). The raw rows, transcripts, and grading code live in [Shpigford/nurb-benchmarks](https://github.com/Shpigford/nurb-benchmarks), and adding a row for your model is one line on your own subscription, single runs welcome:
@@ -54,7 +56,7 @@ Open the app (or your agent in a terminal) and talk:
 
 The AI does the rest: reads the design doctrine, creates the project, models the part, runs the printability checks, and opens the live viewer. When it looks right: drag the sliders if you want, click `3mf`, print.
 
-A project is any directory with a `parts/` folder. No init step. New projects are born double-clickable: `viewer.command` opens the viewer from Finder.
+A project is any directory with a `parts/` folder. No init step. New projects are born double-clickable: `viewer.command` on a Mac, `viewer.sh` on Linux, opens the viewer from the file manager.
 
 ## How a part works
 
@@ -135,7 +137,7 @@ nurb verify [part]   the doctrine's verification list, --report bundles it with 
 nurb extract         find duplication across parts
 nurb skill           print the agent skill file, --sync rewrites installed copies
 nurb update          upgrade nurb, then re-sync the installed skill to match
-nurb launcher        write viewer.command, a double-clickable `nurb dev`
+nurb launcher        write the double-clickable `nurb dev` launcher
 ```
 
 Commands that take `[part]` default to every part in the project.

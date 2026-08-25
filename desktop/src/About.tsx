@@ -2,16 +2,14 @@ import { useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import Logo from "./Logo";
+import { publishedUpdates } from "./platform";
+import { debugInfo, type AboutInfo } from "./setupReport";
 import lgpl from "./licenses/OCCT_LICENSE_LGPL_21.txt?raw";
 import occtException from "./licenses/OCCT_LGPL_EXCEPTION.txt?raw";
 import uvMit from "./licenses/UV_LICENSE_MIT.txt?raw";
 
 type Props = {
-  appVersion: string;
-  nurbVersion: string;
-  occtVersion: string | null;
-  osVersion: string;
-  arch: string;
+  about: AboutInfo;
   onClose: () => void;
 };
 
@@ -32,29 +30,15 @@ function ExternalLink({ href, children }: { href: string; children: string }) {
 /// About and third-party notices. The OCCT section is the load-bearing one:
 /// its LGPL terms travel with every install the app performs, so the license
 /// text ships here, in the app, not behind a URL.
-export default function About({
-  appVersion,
-  nurbVersion,
-  occtVersion,
-  osVersion,
-  arch,
-  onClose,
-}: Props) {
+export default function About({ about, onClose }: Props) {
   const [copied, setCopied] = useState(false);
-  const debugInfo = [
-    `app ${appVersion}`,
-    `CAD engine ${nurbVersion}`,
-    occtVersion ? `OCCT ${occtVersion}` : null,
-    `macOS ${osVersion} (${arch})`,
-  ]
-    .filter(Boolean)
-    .join("\n");
   const copyDebugInfo = () => {
-    writeText(debugInfo).then(() => {
+    writeText(debugInfo(about)).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     });
   };
+  const occtVersion = about.occtVersion;
   const occtSources = occtVersion
     ? `https://github.com/Open-Cascade-SAS/OCCT/tree/V${occtVersion.split(".").join("_")}`
     : "https://github.com/Open-Cascade-SAS/OCCT";
@@ -69,9 +53,9 @@ export default function About({
           <div>
             <div className="about-title">nurb</div>
             <div className="about-versions">
-              {appVersion === nurbVersion
-                ? `version ${appVersion}`
-                : `app ${appVersion} · CAD engine ${nurbVersion}`}
+              {about.appVersion === about.nurbVersion
+                ? `version ${about.appVersion}`
+                : `app ${about.appVersion} · CAD engine ${about.nurbVersion}`}
             </div>
           </div>
         </div>
@@ -86,6 +70,12 @@ export default function About({
               {copied ? "copied" : "copy debug info"}
             </button>
           </p>
+          {!publishedUpdates && (
+            <p>
+              Updates are published for macOS only. This build updates by rebuilding it
+              from the repository.
+            </p>
+          )}
           <p>
             © 2026 Ordinary Systems LLC. nurb is source-available under FSL-1.1-MIT; each
             release becomes MIT two years on.

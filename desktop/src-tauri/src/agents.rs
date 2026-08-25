@@ -11,9 +11,8 @@
 //! shares credentials with any terminal install either way, because every
 //! agent reads its own store (~/.claude, ~/.codex, Cursor's, ~/.grok).
 
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -248,68 +247,187 @@ fn auth_file(dir: &str) -> PathBuf {
         .join("auth.json")
 }
 
-const GEMINI_KEYCHAIN_SERVICE: &str = "dev.nurb.desktop.gemini-api-key";
-const GEMINI_KEYCHAIN_ACCOUNT: &str = "gemini";
+const GEMINI_KEY_SERVICE: &str = "dev.nurb.desktop.gemini-api-key";
+const GEMINI_KEY_ACCOUNT: &str = "gemini";
+
+/// Read once per run. Every chat open asks twice (the session listing and the
+/// spawn) and the agent list asks again, and each ask is a process plus an IPC
+/// round trip; on Linux a locked keyring turns that into three passphrase
+/// prompts. A key rotated outside the app is picked up on the next launch,
+/// which is the same day it was rotated.
+static CACHED_KEY: Mutex<Option<String>> = Mutex::new(None);
 
 pub(crate) fn gemini_api_key() -> Result<String, String> {
-    let output = Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-a",
-            GEMINI_KEYCHAIN_ACCOUNT,
-            "-s",
-            GEMINI_KEYCHAIN_SERVICE,
-            "-w",
-        ])
-        .output()
-        .map_err(|error| format!("could not read the Gemini API key: {error}"))?;
-    if !output.status.success() {
-        return Err("Gemini API key not found".into());
+    if let Some(key) = CACHED_KEY.lock().unwrap().clone() {
+        return Ok(key);
     }
-    let key = String::from_utf8(output.stdout)
-        .map_err(|_| "the Gemini API key is not valid text".to_string())?
-        .trim()
-        .to_string();
+    let key = store::load()?.trim().to_string();
     if key.is_empty() {
         Err("Gemini API key is empty".into())
     } else {
+        *CACHED_KEY.lock().unwrap() = Some(key.clone());
         Ok(key)
     }
 }
 
 fn save_gemini_api_key(key: &str) -> Result<(), String> {
-    let key = security_interactive_argument(key)?;
-    let command = format!(
-        "add-generic-password -a \"{GEMINI_KEYCHAIN_ACCOUNT}\" -s \"{GEMINI_KEYCHAIN_SERVICE}\" -w {key} -U\n"
-    );
-    let mut child = Command::new("/usr/bin/security")
-        .arg("-i")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("could not save the Gemini API key: {error}"))?;
-    let write_result = child
-        .stdin
-        .take()
-        .ok_or_else(|| "could not open macOS Keychain input".to_string())?
-        .write_all(command.as_bytes());
-    let status = child
-        .wait()
-        .map_err(|error| format!("could not save the Gemini API key: {error}"))?;
-    write_result.map_err(|error| format!("could not save the Gemini API key: {error}"))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| "macOS Keychain did not save the Gemini API key".into())
-}
-
-fn security_interactive_argument(value: &str) -> Result<String, String> {
-    if value.contains(['\r', '\n']) {
+    // One secret, one line: a line break would split the key in the store's
+    // own input, whichever store this platform has.
+    if key.contains(['\r', '\n']) {
         return Err("Gemini API key contains an invalid line break".into());
     }
-    Ok(format!(
-        "\"{}\"",
-        value.replace('\\', "\\\\").replace('"', "\\\"")
-    ))
+    store::save(key)?;
+    *CACHED_KEY.lock().unwrap() = Some(key.to_string());
+    Ok(())
+}
+
+/// The OS key store, one pair of functions per platform. Everything above is
+/// the same on both: validation, trimming, and what an empty answer means.
+#[cfg(target_os = "macos")]
+mod store {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use super::{GEMINI_KEY_ACCOUNT, GEMINI_KEY_SERVICE};
+
+    pub(super) fn load() -> Result<String, String> {
+        let output = Command::new("/usr/bin/security")
+            .args([
+                "find-generic-password",
+                "-a",
+                GEMINI_KEY_ACCOUNT,
+                "-s",
+                GEMINI_KEY_SERVICE,
+                "-w",
+            ])
+            .output()
+            .map_err(|error| format!("could not read the Gemini API key: {error}"))?;
+        if !output.status.success() {
+            return Err("Gemini API key not found".into());
+        }
+        String::from_utf8(output.stdout)
+            .map_err(|_| "the Gemini API key is not valid text".to_string())
+    }
+
+    pub(super) fn save(key: &str) -> Result<(), String> {
+        let command = format!(
+            "add-generic-password -a \"{GEMINI_KEY_ACCOUNT}\" -s \"{GEMINI_KEY_SERVICE}\" -w {} -U\n",
+            interactive_argument(key)
+        );
+        let mut child = Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("could not save the Gemini API key: {error}"))?;
+        let write_result = child
+            .stdin
+            .take()
+            .ok_or_else(|| "could not open macOS Keychain input".to_string())?
+            .write_all(command.as_bytes());
+        let status = child
+            .wait()
+            .map_err(|error| format!("could not save the Gemini API key: {error}"))?;
+        write_result.map_err(|error| format!("could not save the Gemini API key: {error}"))?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| "macOS Keychain did not save the Gemini API key".into())
+    }
+
+    /// `security -i` reads a command line, so the key travels as one quoted
+    /// argument rather than as whatever its punctuation would otherwise mean.
+    pub(super) fn interactive_argument(value: &str) -> String {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// Linux has no single key store, so the app uses the one the session actually
+/// runs: `secret-tool` talks to whatever answers the Secret Service D-Bus name
+/// (GNOME Keyring, KWallet, KeePassXC). A session running none of them still
+/// has to be able to log in, so the fallback is a 0600 file under the user's
+/// config directory, which is the same protection the agents' own credential
+/// files get.
+#[cfg(not(target_os = "macos"))]
+mod store {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+
+    use super::{GEMINI_KEY_ACCOUNT, GEMINI_KEY_SERVICE};
+
+    pub(super) fn load() -> Result<String, String> {
+        secret_tool(
+            &[
+                "lookup",
+                "service",
+                GEMINI_KEY_SERVICE,
+                "account",
+                GEMINI_KEY_ACCOUNT,
+            ],
+            None,
+        )
+        .or_else(|| std::fs::read_to_string(key_file().ok()?).ok())
+        .ok_or_else(|| "Gemini API key not found".into())
+    }
+
+    pub(super) fn save(key: &str) -> Result<(), String> {
+        if secret_tool(
+            &[
+                "store",
+                "--label=nurb Gemini API key",
+                "service",
+                GEMINI_KEY_SERVICE,
+                "account",
+                GEMINI_KEY_ACCOUNT,
+            ],
+            Some(key),
+        )
+        .is_some()
+        {
+            return Ok(());
+        }
+        let path = key_file()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("could not save the Gemini API key: {error}"))?;
+        }
+        std::fs::write(&path, format!("{key}\n"))
+            .map_err(|error| format!("could not save the Gemini API key: {error}"))?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .map_err(|error| format!("could not protect the Gemini API key: {error}"))
+    }
+
+    /// Runs secret-tool, with the secret on stdin for `store`. None covers
+    /// every way the Secret Service can be absent (no libsecret installed, no
+    /// keyring daemon, a locked collection the user dismissed), which is
+    /// exactly when the file fallback should take over.
+    fn secret_tool(args: &[&str], secret: Option<&str>) -> Option<String> {
+        let mut child = Command::new("secret-tool")
+            .args(args)
+            .stdin(if secret.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Some(secret) = secret {
+            child.stdin.take()?.write_all(secret.as_bytes()).ok()?;
+        }
+        let output = child.wait_with_output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        // `store` answers with nothing; a lookup that found nothing failed
+        // above, so an empty answer here still means the call did its job.
+        String::from_utf8(output.stdout).ok()
+    }
+
+    pub(super) fn key_file() -> Result<PathBuf, String> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+            .ok_or("no home directory to store the Gemini API key in")?;
+        Ok(base.join("nurb/gemini-api-key"))
+    }
 }
 
 /// `agent status` prints "Not logged in" signed out and account details
@@ -445,13 +563,31 @@ pub async fn agent_login(
 mod tests {
     use super::AgentKind;
 
+    /// The invariant the store layer relies on, checked on every platform:
+    /// one secret is one line, refused before it can reach a keyring, a
+    /// keychain, or a file.
+    #[test]
+    fn a_key_with_a_line_break_never_reaches_a_store() {
+        assert!(super::save_gemini_api_key("dummy\ncommand").is_err());
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn keychain_input_quotes_the_key_as_one_interactive_argument() {
         assert_eq!(
-            super::security_interactive_argument("dummy \\\"key"),
-            Ok("\"dummy \\\\\\\"key\"".into())
+            super::store::interactive_argument("dummy \\\"key"),
+            "\"dummy \\\\\\\"key\""
         );
-        assert!(super::security_interactive_argument("dummy\ncommand").is_err());
+    }
+
+    /// The fallback file is the user's own config directory, never the
+    /// project or a temp tree that a reboot clears.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_key_file_lives_under_the_config_directory() {
+        let path = super::store::key_file().expect("a home directory");
+        assert!(path.ends_with("nurb/gemini-api-key"), "{}", path.display());
+        assert!(path.is_absolute());
     }
 
     #[test]

@@ -1266,25 +1266,47 @@ def cmd_dev(args):
         sys.exit(f"  port {port} was taken between checking it and binding it. Try again.")
 
 
-LAUNCHER = "viewer.command"
+def _launcher(platform):
+    """The double-clickable `nurb dev` for a desktop: file name, script, where.
+
+    macOS opens a .command in Terminal on a double-click; Linux file managers
+    go by the executable bit and the shebang, where .sh is the name that reads
+    as a script to run. Both reach nurb through a login shell, because the
+    session a double-click starts does not carry the PATH a profile adds, and
+    would die on `command not found: nurb`.
+    """
+    if platform == "darwin":
+        return (
+            "viewer.command",
+            "#!/bin/zsh -l\n"
+            'cd "$(dirname "$0")"\n'
+            "exec nurb dev --open\n",
+            "Finder",
+        )
+    # /bin/zsh is a Mac given and a Linux maybe, so the login shell is the
+    # user's own, reached from a shebang every Linux has.
+    return (
+        "viewer.sh",
+        "#!/bin/sh\n"
+        'cd "$(dirname "$0")"\n'
+        'exec "${SHELL:-/bin/sh}" -lc \'exec nurb dev --open\'\n',
+        "your file manager",
+    )
+
+
+LAUNCHER, LAUNCHER_SCRIPT, LAUNCHER_WHERE = _launcher(sys.platform)
 
 
 def _write_launcher(root):
     file = root / LAUNCHER
-    # A login shell, because Finder's Terminal session does not carry the PATH a
-    # profile adds, and the double-click would die on `command not found: nurb`.
-    file.write_text(
-        "#!/bin/zsh -l\n"
-        'cd "$(dirname "$0")"\n'
-        "exec nurb dev --open\n"
-    )
+    file.write_text(LAUNCHER_SCRIPT)
     file.chmod(0o755)
     return file
 
 
 def cmd_launcher(args):
     _write_launcher(project_root())
-    print(f"  {LAUNCHER}: double-click in Finder to serve this project")
+    print(f"  {LAUNCHER}: double-click in {LAUNCHER_WHERE} to serve this project")
 
 
 def main(argv=None):

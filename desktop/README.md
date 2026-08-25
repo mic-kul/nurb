@@ -4,7 +4,7 @@ A Tauri shell around nurb: project rail, agent chat column, and the live viewer 
 
 ## Dev setup
 
-Rust toolchain, Node 22+, uv, and Xcode command line tools. Then:
+Rust toolchain, Node 22+, uv, and the platform's own toolchain: Xcode command line tools on macOS, or WebKitGTK and its friends on Linux (`webkit2gtk-4.1`, `gtk3`, `libsoup3`, `librsvg`, plus `base-devel`/`build-essential`). Then:
 
 ```
 npm install
@@ -15,15 +15,23 @@ Debug builds run nurb out of this checkout (`uv run --project <repo> nurb dev`) 
 
 ## Provisioning model
 
-Release builds never touch the dev environment. On first launch the app provisions everything into its app data directory (`~/Library/Application Support/dev.nurb.desktop`):
+Release builds never touch the dev environment. On first launch the app provisions everything into its app data directory (`~/Library/Application Support/dev.nurb.desktop` on macOS, `~/.local/share/dev.nurb.desktop` on Linux):
 
 - `python/`, `env/`: a managed CPython and a venv holding the bundled nurb wheel plus its hash-pinned lock, installed by the bundled uv sidecar.
-- `node/`, `adapters/`: the pinned Node LTS (downloaded from nodejs.org, checksum-verified), the Claude and Codex ACP adapters, and the official Gemini CLI, installed on the user's machine with `npm ci` from a committed integrity lock. Gemini speaks ACP natively through `--acp`; the app validates its Google AI Studio API key through ACP and stores the key in macOS Keychain, never app preferences. These packages are deliberately not bundled: the Claude Code binary inside `@anthropic-ai/claude-agent-sdk` is all-rights-reserved and must not be redistributed. Cursor and Grok speak ACP natively and are never provisioned at all: the app finds the CLI the vendor's own installer put on the machine (`~/.local/bin/agent`, `~/.grok/bin/grok`, then PATH). Until it exists the agent stays out of the rail; the rail's "need another agent?" help lists the missing ones with their installers.
+- `node/`, `adapters/`: the pinned Node LTS (downloaded from nodejs.org, checksum-verified), the Claude and Codex ACP adapters, and the official Gemini CLI, installed on the user's machine with `npm ci` from a committed integrity lock. Gemini speaks ACP natively through `--acp`; the app validates its Google AI Studio API key through ACP and stores the key in the OS key store, never app preferences: macOS Keychain, or on Linux whatever answers the Secret Service (`secret-tool`), falling back to a 0600 file under `~/.config/nurb` for a session running no keyring at all. These packages are deliberately not bundled: the Claude Code binary inside `@anthropic-ai/claude-agent-sdk` is all-rights-reserved and must not be redistributed. Cursor and Grok speak ACP natively and are never provisioned at all: the app finds the CLI the vendor's own installer put on the machine (`~/.local/bin/agent`, `~/.grok/bin/grok`, then PATH). Until it exists the agent stays out of the rail; the rail's "need another agent?" help lists the missing ones with their installers.
 - `provisioned.json`: what was installed, compared per component on every launch. A changed wheel payload, Python lock, Node version, or adapter lock redoes only its own component; a broken venv is deleted and rebuilt.
 
-`scripts/stage.sh` stages the bundle inputs before every build: the nurb wheel from this checkout, a `uv pip compile --universal --generate-hashes` lock, the committed adapter manifest and lock, and the uv binaries for both darwin targets (skipped once downloaded).
+`scripts/stage.sh` stages the bundle inputs before every build: the nurb wheel from this checkout, a `uv pip compile --universal --generate-hashes` lock, the committed adapter manifest and lock, and the uv binary for each target this host builds for: both darwin triples on a Mac, the host triple on Linux (skipped once downloaded).
 
 Debug-build test overrides, never compiled into release: `NURB_DESKTOP_PROVISIONED=1` makes a debug build use the provisioned environment, and `NURB_DESKTOP_DATA=<dir>` points the whole app (registry, sessions, provisioned env) at a scratch directory.
+
+## Platform differences
+
+The app is built and shipped from macOS; Linux is a build-from-source target that runs the same code. Three things differ, all of them deliberate:
+
+- **The agent sandbox.** macOS runs every adapter under a Seatbelt profile, which is why permission requests are answered automatically; Linux has no boundary the app can express as faithfully, so it runs adapters unwrapped and sends every request to the user instead. `acp/sandbox.rs` carries the reasoning.
+- **The window chrome.** macOS hides the titlebar, overlays the traffic lights on a strip the rail reserves, and puts "Check for Updates…" in the menu bar. Elsewhere the window keeps its own decorations and there is no menu bar, so the strip goes and the about box says how the build updates. `desktop/src/platform.ts` names each of those capabilities.
+- **The bundles.** `tauri.linux.conf.json` builds an AppImage and a .deb instead of an .app and a .dmg. Nothing signs or notarizes them, and the updater feed carries no Linux entry, so a Linux install updates by rebuilding.
 
 ## Release
 
