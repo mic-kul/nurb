@@ -153,7 +153,70 @@ def build(path, overrides=None, draft=False):
     return shape, params, elapsed
 
 
-def _triangulate(shape, tolerance, up=(0, 0, 1)):
+# How finely a curve gets chopped, in radians between neighbouring segments, coarsest
+# first. OCCT's angular limit, not the linear one, is where a curved part's triangles
+# come from, and on some surfaces it does not measure the shape at all. A thread cut
+# as a twisted extrusion is approximated by a wobbly high-degree surface, and at 0.1
+# the mesher chases the wobble: a real 134mm M12/M8 adapter meshed to 10.5 million
+# triangles in 47s, where 0.3 gives 835k in 1.8s and 0.5 gives 134k in 0.3s of the
+# same part. Ordinary parts do not care, which is what makes a budget the right shape
+# for this: the notch examples sit between 44 and 1,632 triangles at either end of the
+# ladder, so they always land on the finest rung.
+LADDER = (0.5, 0.3, 0.1)
+# What the viewer can carry: a million and a half triangles is already a 40MB GLB and
+# a second of edge extraction, and past that a rebuild stops being a dev loop. Draft
+# buys a snappier one, and an export gets more room because it is written once and
+# read by a slicer rather than orbited.
+PREVIEW_BUDGET, DRAFT_BUDGET, EXPORT_BUDGET = 1_500_000, 250_000, 3_000_000
+
+
+def triangle_count(shape):
+    """Triangles in the triangulation the shape already carries."""
+    from OCP.BRep import BRep_Tool
+    from OCP.TopLoc import TopLoc_Location
+
+    total = 0
+    for face in shape.faces():
+        poly = BRep_Tool.Triangulation_s(face.wrapped, TopLoc_Location())
+        if poly is not None:
+            total += poly.NbTriangles()
+    return total
+
+
+def mesh_within(shape, tolerance, budget=PREVIEW_BUDGET):
+    """Tessellate as finely as `budget` triangles allow, and say what that cost.
+
+    Coarsest rung first, because the cheap passes are the only way to learn what the
+    expensive one would cost before paying for it: the finest pass on a pathological
+    part is 47 seconds, and no amount of measuring afterwards gets those back. Each
+    rung's growth over the last one predicts the next, so a part whose triangles are
+    multiplying by six a rung stops one rung early rather than discovering 10 million
+    triangles the slow way. An ordinary part grows by 1x to 3x across the whole ladder
+    and reaches the finest rung having spent milliseconds on the two probes.
+    """
+    from OCP.BRepTools import BRepTools
+
+    counts = []
+    for i, angular in enumerate(LADDER):
+        if len(counts) >= 2:
+            growth = counts[-1] / max(counts[-2], 1)
+            if counts[-1] * growth > budget:
+                return LADDER[i - 1], counts[-1]
+        BRepTools.Clean_s(shape.wrapped)
+        shape.mesh(tolerance, angular)
+        counts.append(triangle_count(shape))
+        if counts[-1] > budget:
+            if not i:
+                # Over budget on the coarsest rung there is: this is the mesh.
+                return angular, counts[-1]
+            # This rung overshot on its own: step back to the last one that fit.
+            BRepTools.Clean_s(shape.wrapped)
+            shape.mesh(tolerance, LADDER[i - 1])
+            return LADDER[i - 1], triangle_count(shape)
+    return LADDER[-1], counts[-1]
+
+
+def _triangulate(shape, tolerance, up=(0, 0, 1), budget=PREVIEW_BUDGET):
     """Vertices and triangles, read straight out of OCCT.
 
     This is what `Shape.tessellate` does, and it exists because of one line in it.
@@ -171,7 +234,7 @@ def _triangulate(shape, tolerance, up=(0, 0, 1)):
     from OCP.TopAbs import TopAbs_Orientation
     from OCP.TopLoc import TopLoc_Location
 
-    shape.mesh(tolerance)
+    mesh_within(shape, tolerance, budget)
     up = Vector(*up).normalized()
     # Flat ceilings above the bed get tinted, the way a slicer previews bridges: these
     # are the surfaces the printer lays on air, and they are otherwise invisible in a
@@ -254,7 +317,7 @@ def face_triangles(face):
     return out
 
 
-def to_mesh(shape, tolerance=0.1, up=(0, 0, 1)):
+def to_mesh(shape, tolerance=0.1, up=(0, 0, 1), budget=PREVIEW_BUDGET):
     """Tessellate to a triangle mesh.
 
     process=False matters: OCCT already splits vertices at face boundaries, which
@@ -262,7 +325,7 @@ def to_mesh(shape, tolerance=0.1, up=(0, 0, 1)):
     weld them merges the box corners and smears the normals across perpendicular
     faces, which renders as a shadeless blob.
     """
-    points, faces, colors = _triangulate(shape, tolerance, up)
+    points, faces, colors = _triangulate(shape, tolerance, up, budget)
     mesh = trimesh.Trimesh(
         vertices=np.array(points, dtype=np.float64).reshape(-1, 3),
         faces=np.array(faces, dtype=np.int64).reshape(-1, 3),
@@ -278,7 +341,7 @@ def to_mesh(shape, tolerance=0.1, up=(0, 0, 1)):
     return mesh
 
 
-def to_glb(shape, tolerance=0.1, up=(0, 0, 1)):
+def to_glb(shape, tolerance=0.1, up=(0, 0, 1), budget=PREVIEW_BUDGET):
     """One GLB. A part is one blob; an assembly keeps its movers as named nodes.
 
     The scene rides on the compound the same way checks.run reads it: an attribute,
@@ -289,16 +352,16 @@ def to_glb(shape, tolerance=0.1, up=(0, 0, 1)):
     """
     scene = getattr(shape, "_nurb_scene", None)
     if scene is None:
-        return trimesh.Scene([to_mesh(shape, tolerance, up)]).export(file_type="glb")
+        return trimesh.Scene([to_mesh(shape, tolerance, up, budget)]).export(file_type="glb")
     from .assembly import NODE
 
     out = trimesh.Scene()
     for i, h in enumerate(scene.hinges):
         name = NODE.format(i)
-        out.add_geometry(to_mesh(h.solid, tolerance, up), node_name=name, geom_name=name)
+        out.add_geometry(to_mesh(h.solid, tolerance, up, budget), node_name=name, geom_name=name)
     for name, group in (("fixed", scene.statics), ("context", scene.obstacles)):
         if group:
-            merged = trimesh.util.concatenate([to_mesh(s, tolerance, up) for s in group])
+            merged = trimesh.util.concatenate([to_mesh(s, tolerance, up, budget) for s in group])
             out.add_geometry(merged, node_name=name, geom_name=name)
     return out.export(file_type="glb")
 
@@ -306,15 +369,30 @@ def to_glb(shape, tolerance=0.1, up=(0, 0, 1)):
 def write_stl(shape, target):
     """Write an STL meshed for printing rather than for archival.
 
-    build123d's export_stl defaults to 1e-3mm linear deflection, an order finer than
+    build123d's export_stl defaults to 1e-3 linear deflection, an order finer than
     a nozzle reproduces: issue #55's 145x364mm tray meshed to 97k triangles and
     4.7MB, and the slicer turned the micro-segments into constant braking along the
-    walls. A 0.01mm chord error is invisible at FDM scale and cuts the mesh to a
-    fraction.
+    walls. 0.01 cuts that to a fraction.
+
+    Read that number as a ratio, not millimetres: build123d passes the deflection to
+    OCCT with `isRelative` set, so the chord error each curve is allowed scales with
+    the curve. Measured on a plain cylinder, 0.01 buys 0.006mm of chord error at 10mm
+    diameter and 0.18mm at 300mm, where the facets are half a nozzle wide. An
+    absolute deflection would hold one number across both (0.02mm costs 1,088
+    triangles on that 300mm cylinder against 248 today), which is the change to make
+    if a big curved part ever prints faceted.
     """
     from build123d import export_stl
 
-    export_stl(shape, str(target), tolerance=0.01, angular_tolerance=0.2)
+    # The same budget the 3MF gets: a shape whose surfaces chase their own wobble
+    # meshes to millions of triangles that carry no shape, and a slicer has to read
+    # every one of them. The probe leaves its own triangulation behind, and OCCT
+    # will not coarsen a mesh it already has, so clear it before the real write.
+    from OCP.BRepTools import BRepTools
+
+    angular, _ = mesh_within(shape, 0.01, EXPORT_BUDGET)
+    BRepTools.Clean_s(shape.wrapped)
+    export_stl(shape, str(target), tolerance=0.01, angular_tolerance=max(angular, 0.2))
 
 
 def write_3mf(shape, target):
@@ -335,7 +413,7 @@ def write_3mf(shape, target):
     from build123d import Mesher
 
     target = pathlib.Path(target)
-    mesh = to_mesh(shape, 0.01)
+    mesh = to_mesh(shape, 0.01, budget=EXPORT_BUDGET)
     # A 3MF indexes shared vertices, while `to_mesh` splits them per face to keep the
     # viewer's edges crisp. Rebuilding welds them, which is both what the format wants
     # and a third off the file size.

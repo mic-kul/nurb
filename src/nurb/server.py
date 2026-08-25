@@ -270,7 +270,7 @@ class Server:
                 # A bad card is reported by the check pass; it must not hide geometry.
                 up = (0, 0, 1)
             entry["up"] = up  # the print orientation, which is also the stress solver's layer normal
-            entry["glb"] = builder.to_glb(shape, self.tolerance, up=up)
+            entry["glb"] = builder.to_glb(shape, self.tolerance, up=up, budget=self._budget())
             # What this build is, as opposed to that it happened. The tessellation is
             # deterministic, so identical geometry hashes identically, and a rebuild
             # that changed nothing (a printer.toml edit, a touched file) keeps its id.
@@ -518,7 +518,7 @@ class Server:
                 # checks.run cleans the tessellation the rebuild left on the shape,
                 # so the faces have to be meshed again before their triangles exist.
                 # Same tolerance as the GLB, so the glow lies exactly on the mesh.
-                entry["shape"].mesh(self.tolerance)
+                builder.mesh_within(entry["shape"], self.tolerance, self._budget())
             entry["findings"] = [
                 {
                     "rule": f.rule,
@@ -1337,6 +1337,12 @@ class Server:
         await self.send({"type": kind, "bed": self._bed(), **self._wire(entry)})
 
     # ---------- watching ----------
+
+    def _budget(self):
+        """How many triangles the picture may cost. Draft asks for fewer: on a part
+        whose surfaces chase their own wobble the mesher is most of the rebuild, and
+        a preview is what draft is for."""
+        return builder.DRAFT_BUDGET if self.draft else builder.PREVIEW_BUDGET
 
     def watch(self):
         from . import checks

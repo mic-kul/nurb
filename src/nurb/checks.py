@@ -599,7 +599,35 @@ def _standing(shape, up):
     return footprint(across)
 
 
-def _bridged(solid, face, up, ctx):
+def inside_test(solid):
+    """A point-in-solid test that keeps its classifier between points.
+
+    build123d's `is_inside` builds a fresh `BRepClass3d_SolidClassifier` for every
+    point, and on a solid whose faces are twisted surfaces that construction is the
+    whole cost. Measured on a real M12/M8 thread adapter: 218ms a point that way
+    against 133ms once plus 16ms a point this way, and the overhang rule alone probes
+    six points per face. That part took nine and a half minutes to check.
+
+    None where there is no solid to ask about, so callers keep their existing "is
+    there a body here at all" branch.
+    """
+    if solid is None:
+        return None
+
+    from OCP import TopAbs as topabs
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+
+    classifier = BRepClass3d_SolidClassifier(solid.wrapped)
+
+    def inside(point):
+        classifier.Perform(gp_Pnt(*point), 1.0e-6)
+        return classifier.State() == topabs.TopAbs_IN or classifier.IsOnAFace()
+
+    return inside
+
+
+def _bridged(inside, face, up, ctx):
     """The shortest span this face is supported across, or None if it is cantilevered.
 
     A downward face with material on both sides of it is a bridge, and a printer walks
@@ -622,7 +650,7 @@ def _bridged(solid, face, up, ctx):
             below + axis * (low - here - PROBE),
             below + axis * (high - here + PROBE),
         ]
-        if all(solid.is_inside((p.X, p.Y, p.Z)) for p in ends):
+        if all(inside((p.X, p.Y, p.Z)) for p in ends):
             reach = high - low
             best = reach if best is None else min(best, reach)
     return best
@@ -640,6 +668,7 @@ def overhang(shape, ctx):
     up = Vector(*ctx.up).normalized()
     bed, _ = _span(shape, up)
     solid = shape.solids()[0] if shape.solids() else None
+    inside = inside_test(solid)
     found = []
     for face in shape.faces():
         if _span(face, up)[1] <= bed + 1e-4:
@@ -649,7 +678,7 @@ def overhang(shape, ctx):
         )
         if worst <= ctx.overhang_limit + 1e-6:
             continue
-        crossing = _bridged(solid, face, up, ctx) if solid else None
+        crossing = _bridged(inside, face, up, ctx) if inside else None
         if crossing is not None and crossing <= ctx.bridge_limit:
             continue  # a bridge this printer walks across
         # A polish chamfer that a diagonal stand turns to face the bed is a strip
@@ -732,6 +761,7 @@ def floating(shape, ctx):
         for v in face.vertices():
             faces_at.setdefault(key(Vector(v.X, v.Y, v.Z)), []).append(face)
     solid = shape.solids()[0] if shape.solids() else None
+    inside = inside_test(solid)
     found = []
     for spot, directions in leaving.items():
         here = Vector(*spot)
@@ -741,7 +771,7 @@ def floating(shape, ctx):
         if any(d.dot(up) < -1e-6 for d in directions):
             continue  # material runs further down, so this is not the low point
         below = here - up * 0.5
-        if solid and solid.is_inside((below.X, below.Y, below.Z)):
+        if inside and inside((below.X, below.Y, below.Z)):
             continue  # sitting on material, which is support however the edges run
         # A bead anchored on both sides at its own layer is a bridge, and a fin's
         # tine is exactly one: it starts in air and prints anyway, walked across
@@ -750,9 +780,9 @@ def floating(shape, ctx):
         level = here + up * 0.15
         horiz = [a for a in (Vector(1, 0, 0), Vector(0, 1, 0), Vector(0, 0, 1)) if abs(a.dot(up)) < 0.9]
         def held(p):
-            return solid.is_inside((p.X, p.Y, p.Z))
+            return inside((p.X, p.Y, p.Z))
 
-        if solid and any(held(level + d * 1.2) and held(level - d * 1.2) for d in horiz):
+        if inside and any(held(level + d * 1.2) and held(level - d * 1.2) for d in horiz):
             continue
         wide = [
             f
@@ -794,6 +824,7 @@ def hole_ceiling(shape, ctx):
     up = Vector(*ctx.up).normalized()
     bed, _ = _span(shape, up)
     solid = shape.solids()[0] if shape.solids() else None
+    inside = inside_test(solid)
     found = []
     for face in shape.faces():
         if face.geom_type != GeomType.PLANE:
@@ -816,14 +847,14 @@ def hole_ceiling(shape, ctx):
             # and looks exactly like a hole. `_into_face` finds the material side of
             # the boundary, so its opposite is the region the wire encloses.
             carried = []
-            if solid:
+            if inside:
                 step = min(0.05, width / 4)
                 for edge in wire.edges():
                     try:
                         point = edge.position_at(0.5)
                         inward = -_into_face(face, point, edge.tangent_at(0.5))
                         above = point + inward * step + up * 0.02
-                        carried.append(solid.is_inside((above.X, above.Y, above.Z)))
+                        carried.append(inside((above.X, above.Y, above.Z)))
                     except Exception:
                         continue
             if carried and all(carried):
@@ -1057,6 +1088,7 @@ def _pins(shape, up):
         entry["high"] = max(entry["high"], high)
         entry["out"] &= face.normal_at(sample).dot(radial) > 0
     first, second = _bed_axes(up)
+    inside = inside_test(shape)
     out = []
     for entry in groups.values():
         if not entry["out"] or entry["wrap"] < 2 * pi - 0.05:
@@ -1067,7 +1099,7 @@ def _pins(shape, up):
         # but opens into material beyond its radius instead of ending in a free tip.
         above = top + up * PROBE
         if any(
-            shape.is_inside(above + across * (radius + PROBE))
+            inside(tuple(above + across * (radius + PROBE)))
             for across in (first, -first, second, -second)
         ):
             continue

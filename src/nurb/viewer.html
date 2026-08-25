@@ -715,7 +715,8 @@ if (renderer) {
 // Declared up here rather than next to the code that uses it, because `show` writes
 // `ready` and a headless render polls it. Both happen after this module is evaluated, so
 // the old position worked, but only by luck of ordering.
-window.__nurb = { THREE, scene, camera, controls, ready: false, get mesh() { return mesh; } };
+window.__nurb = { THREE, scene, camera, controls, ready: false, triangles: 0, outline: true,
+  get mesh() { return mesh; } };
 
 scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 2.2));
 const key = new THREE.DirectionalLight(0xffffff, 1.8);
@@ -789,6 +790,18 @@ const material = new THREE.MeshStandardMaterial({
 // curves clean (adjacent facets on a cylinder differ by a few degrees) while every
 // modeled corner and chamfer qualifies.
 const EDGE_ANGLE = 25;
+// Outlines are the one part of a rebuild that scales badly with detail: three.js
+// hashes every triangle's edges on the main thread (about 6us each, measured on a
+// threaded screw) and hands back roughly one segment per one and a half triangles
+// to draw every frame. A part with millions of them spends half a minute frozen
+// building a wireframe denser than the pixels it lands on. Past the budget the
+// mesh is drawn without it, and the hud says so: a part you can orbit beats a
+// crisper one you cannot.
+const OUTLINE_BUDGET = 400_000;
+let outlineSkipped = 0;
+const countOf = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`;
+// The GLB arrives indexed, so the position count is vertices and not corners.
+const trianglesIn = g => (g.index ? g.index.count : g.attributes.position.count) / 3;
 const edgeMaterial = new THREE.LineBasicMaterial({
   color: 0x0c0e12, transparent: true, opacity: 0.35,
 });
@@ -1839,6 +1852,13 @@ async function paint(name, { keepCamera }) {
   // Always a group, even for one blob: a part is a group of one, an assembly is a
   // group whose named children the joints move, and nothing downstream branches.
   mesh = new THREE.Group();
+  // Every triangle the part is made of, before any of it reaches the GPU: the
+  // outline pass below is the one thing here that scales badly, so it is the
+  // one thing that gets a budget.
+  const triangles = found.reduce((n, o) => n + trianglesIn(o.geometry), 0);
+  outlineSkipped = triangles > OUTLINE_BUDGET ? triangles : 0;
+  window.__nurb.triangles = triangles;      // what a headless check and `nurb render` can read
+  window.__nurb.outline = !outlineSkipped;
   for (const src of found) {
     if (!src.geometry.attributes.normal) src.geometry.computeVertexNormals();  // never render unlit
     const m = new THREE.Mesh(src.geometry, material.clone());
@@ -1853,7 +1873,7 @@ async function paint(name, { keepCamera }) {
       // Ghosted, so the printed parts stay the subject of the picture.
       m.material.transparent = true;
       m.material.opacity = 0.3;
-    } else {
+    } else if (!outlineSkipped) {
       // A child, so joints pose it with its mesh and the section plane clips both.
       const outline = new THREE.LineSegments(
         new THREE.EdgesGeometry(src.geometry, EDGE_ANGLE), edgeMaterial.clone());
@@ -2044,6 +2064,9 @@ function hud(e) {
       // The file changed and the shape did not. Quiet, because a comment or a card
       // edit does this too, and it rides the entry so the next real change clears it.
       + (e.unchanged ? `<br><span class="note">rebuilt, geometry unchanged</span>` : '')
+      + (outlineSkipped && !e.error
+        ? `<br><span class="note">${countOf(outlineSkipped)} triangles: outline off</span>`
+        : '')
       + targetLine(e);
   const ghosted = !e.error && e.target && !e.target.error && renderer;
   document.getElementById('ghostbtn').style.display = ghosted ? '' : 'none';

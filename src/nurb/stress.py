@@ -229,8 +229,11 @@ def _voxel_model(shape, mesh, pitch):
     labels, first = labels[nonzero], first[nonzero]
     representatives = np.column_stack(np.unravel_index(first, regions.shape))
     xyz = trimesh.transform_points(representatives, vox.transform)
+    from .checks import inside_test
+
+    solid_test = inside_test(shape)
     inside = np.fromiter(
-        (shape.is_inside(tuple(point)) for point in xyz),
+        (solid_test(tuple(point)) for point in xyz),
         dtype=bool,
         count=len(representatives),
     )

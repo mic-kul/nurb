@@ -577,6 +577,58 @@ def test_viewer_matches_websocket_security_to_the_page():
     assert "new WebSocket(`ws://${location.host}/ws`)" not in viewer
 
 
+def test_viewer_counts_triangles_the_way_an_indexed_glb_carries_them():
+    """The GLB arrives indexed, so positions are vertices and not corners: counting
+    them as corners under-reports a part by three and never reaches the budget."""
+    from nurb import server as server_mod
+
+    viewer = server_mod.VIEWER.read_text(encoding="utf-8")
+    assert "(g.index ? g.index.count : g.attributes.position.count) / 3" in viewer
+    assert "triangles > OUTLINE_BUDGET" in viewer
+    # And the part still draws: only the outline pass is budgeted.
+    assert "} else if (!outlineSkipped) {" in viewer
+
+
+def test_the_mesher_stops_before_a_budget_it_cannot_afford():
+    """A cheap coarse pass is what tells the mesher the fine one is unaffordable."""
+    from build123d import Sphere
+    from nurb import builder
+
+    angular, count = builder.mesh_within(Sphere(30), 0.1, budget=2_000)
+    assert angular > builder.LADDER[-1], "a tight budget must stop short of the finest rung"
+    assert count <= 2_000
+
+
+def test_an_ordinary_part_still_reaches_the_finest_rung():
+    """The budget exists for pathological surfaces; nothing normal should feel it."""
+    from build123d import Sphere
+    from nurb import builder
+
+    angular, count = builder.mesh_within(Sphere(30), 0.1)
+    assert angular == builder.LADDER[-1]
+    assert count > 2_000
+
+
+def test_a_budget_below_the_coarsest_mesh_still_returns_that_mesh():
+    """There is nothing coarser to fall back to, and refusing to draw is not an answer."""
+    from build123d import Sphere
+    from nurb import builder
+
+    angular, count = builder.mesh_within(Sphere(30), 0.1, budget=10)
+    assert angular == builder.LADDER[0]
+    assert count > 10
+
+
+def test_draft_is_what_asks_for_fewer_triangles(tmp_path):
+    """One switch: the polish toggle already means 'show me the shape, not the finish'."""
+    from nurb import builder
+
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "thing.py").write_text(PART)
+    assert Server(tmp_path)._budget() == builder.PREVIEW_BUDGET
+    assert Server(tmp_path, draft=True)._budget() == builder.DRAFT_BUDGET
+
+
 def test_viewer_keeps_a_deep_link_pending_until_that_part_builds():
     from nurb import server as server_mod
 
